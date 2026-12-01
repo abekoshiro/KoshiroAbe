@@ -1,7 +1,7 @@
 %% ============================================================
 %  Sub_Multi_DFE_simulator_ver1.m
 %  サブアレイPTRビーム → マルチチャネルDFE（各ビーム個別FF＋個別PLL＋共有FB）。
-%  適応アルゴリズムは【スパース比例型LMS】。NLMS / IPNLMS / BL21IPNLMS を1本で切替。
+%  適応アルゴリズムは【スパース比例型LMS】。NLMS / IPNLMS を比較（BL21IPNLMSは不採用）。
 %
 %  アルゴリズム出典:
 %    Kida et al., Jpn. J. Appl. Phys. 65, 05SP16 (2026)
@@ -37,20 +37,20 @@ K_SUB = min(8, NUM_RX);
 ch_sub = min(K_SUB, ceil((1:NUM_RX)'/ceil(NUM_RX/K_SUB)))';
 Nf=20; Nb=20; Kblk=10;          % FF長/ch, FB長, FBブロック数（論文 K=10）
 mu_a=0.2; mu_b=0.2;             % ステップ（論文 μ=0.2）
-gamma_reg=0.025;               % 正則化（論文 γ=0.025, BL21のみ有効）
+gamma_reg=0.0;                 % 正則化（BL21不採用のため0。再採用時のみ>0）
 mu_pll=0.01; Ntrain=600; delta=1e-3;
 Ntrials = 10;
 
-%% ==== 比較する3アルゴリズム（β,γ で切替）====
-ALGOS = {'NLMS','IPNLMS','BL21IPNLMS'};
-BETA  = [ -1.0 , -0.2 ,  0.2 ];       % トレードオフ β
-GAMA  = [  0.0 ,  0.0 , gamma_reg ];  % 正則化 γ（BL21のみ>0）
-USEBLK= [ false, false, true ];       % FBブロックL2,1正則化を使うか
+%% ==== 比較アルゴリズム（β で切替。BL21は不採用）====
+ALGOS = {'NLMS','IPNLMS'};
+BETA  = [ -1.0 , -0.2 ];   % トレードオフ β（NLMS=-1, IPNLMS=-0.2）
+GAMA  = [  0.0 ,  0.0 ];   % 正則化 γ（本比較では未使用）
+USEBLK= [ false, false];   % FBブロックL2,1正則化（未使用）
 nA=numel(ALGOS);
 
 fprintf('【サブアレイ→マルチチャネルDFE / スパース比例型LMS】\n');
-fprintf('  K=%d Nf=%d/ch Nb=%d(Kブロック=%d) | μ=%.2f γ=%.3f | Rs=%d SNR=%ddB %d試行\n', ...
-        K_SUB,Nf,Nb,Kblk,mu_a,gamma_reg,Rs,SNR_dB,Ntrials);
+fprintf('  K=%d Nf=%d/ch Nb=%d | μ=%.2f | Rs=%d SNR=%ddB %d試行\n', ...
+        K_SUB,Nf,Nb,mu_a,Rs,SNR_dB,Ntrials);
 fprintf('  比較: %s（β=%s）\n\n', strjoin(ALGOS,' / '), mat2str(BETA));
 
 ch_rr=zeros(NUM_RX,1); ch_rz=zeros(NUM_RX,1); cc=0;
@@ -176,7 +176,7 @@ for idx_sd=1:Nsd
         title(sprintf('%s 音源%d\nOSNR=%.1fdB',ALGOS{ai},idx_sd,o_lin));
     end
 end
-sgtitle(sprintf('サブアレイ→マルチチャネルDFE / NLMS vs IPNLMS vs BL21IPNLMS（μ=%.2f γ=%.3f K=%d）',mu_a,gamma_reg,Kblk),'FontWeight','bold');
+sgtitle(sprintf('サブアレイ→マルチチャネルDFE / NLMS vs IPNLMS（μ=%.2f, K=%d, Nf=%d, Nb=%d）',mu_a,K_SUB,Nf,Nb),'FontWeight','bold');
 
 %% ================= ローカル関数 =================
 function out = mc_prop_dfe(X, symbols, Nf, Nb, Kblk, mu_a, mu_b, beta, gamma, useblk, Ntrain, mu_pll, delta)

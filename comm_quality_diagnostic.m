@@ -1,13 +1,13 @@
 %% ============================================================
 %  comm_quality_diagnostic.m
 %  通信精度を【星座図 ＋ CIR ＋ MSE】の3点セットで観察する診断。
-%  海面時変チャネル上で NLMS / IPNLMS / BL21IPNLMS を比較。
+%  海面時変チャネル上で NLMS / IPNLMS を比較（BL21IPNLMSは不採用）。
 %
 %  観察する3要素:
 %   ① MSE学習曲線  : |d(n)-y(n)|^2 の推移（真のシンボル基準）。
 %                    収束の速さ・時変への追従・判定帰還後の安定性が分かる（Kida2026 Fig.12相当）
 %   ② CIR（推定）  : 収束後のFBフィルタ係数 |b| の遅延プロファイル。
-%                    等化器が捉えた残響(チャネル尾部)の構造。BL21はブロックスパースに、
+%                    等化器が捉えた残響(チャネル尾部)の構造。IPNLMSは支配パスに集中、
 %                    NLMSは全体に広がる（Kida2026 Fig.7相当）
 %   ③ 星座図       : 検定区間の最終出力
 %
@@ -19,11 +19,11 @@ f_wave=1.0; T_wave=1/f_wave;          % ★波周期
 Rs=5000; Sps=16; Fs=Rs*Sps; numSymbols=2000; alpha=0.25;
 Ncycle=max(20,ceil(4.5/alpha)); SNR_dB=20; Lfrac=16;
 K_SUB_MAX=8; Nf=20; Nb=40; Kblk=10;
-mu=0.2; gamma_reg=0.025; mu_pll=0.01; Ntrain=600; delta=1e-3;
+mu=0.2; gamma_reg=0.0; mu_pll=0.01; Ntrain=600; delta=1e-3;   % γ=0（BL21不採用）
 Ntrials=8;                            % MSE平滑化のため数試行を平均
 CHMODE='TV';                          % 'TV'=時変 / 'ST'=静的（観察対象チャネル）
 
-ALGOS={'NLMS','IPNLMS','BL21IPNLMS'}; BETA=[-1 -0.2 0.2]; GAMA=[0 0 gamma_reg]; USEBLK=[false false true];
+ALGOS={'NLMS','IPNLMS'}; BETA=[-1 -0.2]; GAMA=[0 0]; USEBLK=[false false];   % BL21不採用
 nA=numel(ALGOS); col=[0.2 0.3 0.8; 0.8 0.4 0.1; 0.1 0.6 0.2];
 
 %% 読込・CIR構築
@@ -126,11 +126,11 @@ for ai=1:nA
     o=10*log10(sum(abs(vv).^2)/max(sum(abs(vv-round_qpsk(vv)).^2),eps)); %#ok<NASGU>
     title(sprintf('③ 星座図 %s',ALGOS{ai}));
 end
-sgtitle(sprintf('通信精度診断（%sチャネル, f_{wave}=%.2fHz, Nb=%d/K=%d, μ=%.2f γ=%.3f）',CHMODE,f_wave,Nb,Kblk,mu,gamma_reg),'FontWeight','bold');
+sgtitle(sprintf('通信精度診断（%sチャネル, f_{wave}=%.2fHz, Nf=%d, Nb=%d, μ=%.2f）: NLMS vs IPNLMS',CHMODE,f_wave,Nf,Nb,mu),'FontWeight','bold');
 
 fprintf('\n読み方:\n');
 fprintf(' ①MSE: 下がって低く張り付く=良。訓練後(縦線)で跳ね上がる=判定帰還で破綻。\n');
-fprintf(' ②CIR(FB): クラスタに集中=群スパース構造を捉えた(BL21期待)。全体に拡散=NLMS。\n');
+fprintf(' ②CIR(FB): 支配パスに集中=スパース構造を捉えた(IPNLMS期待)。全体に拡散=NLMS。\n');
 fprintf(' ③星座図: 4点に集まる=良。\n');
 
 %% ================= ローカル関数 =================

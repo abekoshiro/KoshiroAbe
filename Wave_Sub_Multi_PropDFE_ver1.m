@@ -7,7 +7,7 @@
 %    ・PTR          : プローブ(冒頭)固定の整合フィルタ → サブアレイ合成
 %    ・等化器       : マルチチャネルDFE（各ビーム個別FF+PLL, 共有FB）
 %    ・適応         : スパース比例型LMS（Kida2026 式4-6）
-%                     NLMS / IPNLMS / BL21IPNLMS を β,γ で切替
+%                     NLMS / IPNLMS を β で切替（BL21IPNLMSは不採用）
 %    ・OSNR         : Kida2017 式5 準拠（内積スケーリングなし）
 %
 %  狙い: 「静的では γ が害（ablationで確認）」vs「時変・群スパースでは γ が益」の対照。
@@ -29,14 +29,14 @@ alpha=0.25; Ncycle=max(20,ceil(4.5/alpha)); SNR_dB=20; Lfrac=16;
 %% ==== サブアレイ・DFE ====
 K_SUB_MAX = 8;
 Nf=20; Nb=40; Kblk=10;          % ★FB長め＝ブロック機能化（1ブロック4タップ）
-mu=0.2; gamma_reg=0.025; mu_pll=0.01; Ntrain=600; delta=1e-3;
+mu=0.2; gamma_reg=0.0; mu_pll=0.01; Ntrain=600; delta=1e-3;  % γ=0（BL21不採用）
 Ntrials = 10;
 
 %% ==== 3アルゴリズム（β,γで切替）====
-ALGOS={'NLMS','IPNLMS','BL21IPNLMS'};
-BETA =[ -1.0 , -0.2 ,  0.2 ];
-GAMA =[  0.0 ,  0.0 , gamma_reg ];
-USEBLK=[false, false, true ];
+ALGOS={'NLMS','IPNLMS'};
+BETA =[ -1.0 , -0.2 ];
+GAMA =[  0.0 ,  0.0 ];
+USEBLK=[false, false];
 nA=numel(ALGOS);
 
 %% ==== 全スナップショット読込 ====
@@ -52,7 +52,7 @@ ch_sub=min(K_SUB,ceil((1:NUM_RX)'/ceil(NUM_RX/K_SUB)))';
 ch_rr=zeros(NUM_RX,1); ch_rz=zeros(NUM_RX,1); cc=0;
 for irr=1:Nrr, for irz=1:Nrz, cc=cc+1; ch_rr(cc)=irr; ch_rz(cc)=irz; end, end
 fprintf('ARR %dch 音源%d スナップ%d | f_wave=%.2fHz(パケット%.2f周期)\n',NUM_RX,Nsd,n_snap,f_wave,(numSymbols/Rs)/T_wave);
-fprintf('K=%d Nf=%d Nb=%d(ブロック%d→P=%d) μ=%.2f γ=%.3f | %d試行\n',K_SUB,Nf,Nb,Kblk,round(Nb/Kblk),mu,gamma_reg,Ntrials);
+fprintf('K=%d Nf=%d Nb=%d μ=%.2f | %d試行\n',K_SUB,Nf,Nb,mu,Ntrials);
 fprintf('比較: %s  各々【静的】vs【時変】\n\n',strjoin(ALGOS,' / '));
 
 %% ==== RRC ====
@@ -153,8 +153,8 @@ for ci=1:2
     end
     fprintf('\n');
 end
-fprintf('※狙い: 時変チャネルで BL21IPNLMS ≥ IPNLMS ≥ NLMS なら、群スパース正則化の効果が出た証拠。\n');
-fprintf('        静的では BL21 の γ が効かない（ablation通り）はず。\n');
+fprintf('※比較: NLMS vs IPNLMS。比例更新(IPNLMS)がスパースチャネルで速く収束するかを確認。\n');
+fprintf('        時変では判定帰還後の追従性に注意（周期的再訓練の検討余地あり）。\n');
 
 %% ==== 星座図（行=静的/時変, 列=3手法）====
 qpsk=[1+1i,1-1i,-1+1i,-1-1i];
@@ -170,7 +170,7 @@ for ci=1:2
         title(sprintf('%s / %s\nOSNR=%.1fdB',ALGOS{ai},CH{ci},o_lin));
     end
 end
-sgtitle(sprintf('波時変チャネルでのスパース比例型LMS比較（f_{wave}=%.2fHz, Nb=%d/K=%d, μ=%.2f γ=%.3f）',f_wave,Nb,Kblk,mu,gamma_reg),'FontWeight','bold');
+sgtitle(sprintf('波時変チャネル: NLMS vs IPNLMS（f_{wave}=%.2fHz, Nf=%d, Nb=%d, μ=%.2f）',f_wave,Nf,Nb,mu),'FontWeight','bold');
 
 %% ================= ローカル関数 =================
 function rx = tv_channel(tx, Hc, Fs, T_wave, Lblk, n_snap)
