@@ -107,8 +107,9 @@ xlim([-5 5]); xlabel('遅延[ms]'); ylabel('|q|'); title('PTR集束 q関数（�
 subplot(2,3,2); plot(10*log10(movmean(abs(sym_tx-y).^2,51)+eps)); grid on;
 xlabel('シンボル'); ylabel('MSE[dB]'); title('MSE学習曲線'); hold on;
 yl=ylim; st=find(is_tr); plot([st st].',repmat(yl.',1,numel(st)),'g:');
-subplot(2,3,3); bar(10*log10(1./max(arrayfun(@(i) mean(abs(sym_tx(is_tr)-ps(is_tr)).^2),1),eps)));
-title('（参考）PTR後training品質'); grid on;
+subplot(2,3,3);
+taud=((0:size(Hc,1)-1)-Lh)/fs_tx*1e3; plot(taud, 20*log10(mean(abs(Hc),2)+eps)); grid on;
+xlabel('遅延[ms]'); ylabel('|h| [dB]'); title('推定CIR（25ch平均）＝実測マルチパス'); ylim([-40 0]);
 subplot(2,3,4);
 plot(real(yc),imag(yc),'.','MarkerSize',3); hold on; grid on; axis equal;
 plot([1 -1 1 -1]/sqrt(2),[1 1 -1 -1]/sqrt(2),'r+','MarkerSize',12,'LineWidth',2);
