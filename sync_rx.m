@@ -36,30 +36,34 @@ Lc=Np+Lr-1; Lp=2^nextpow2(Lc);
 xc=ifft(fft(ch,Lp).*fft(flipud(replica),Lp)); xc=real(xc(1:Lc));
 env=abs(hilbert(xc)); env=env/max(env);
 
-% 複数チャープ検出
+% チャープ検出（本物は最大ピーク1本。低い多数ピークはデータの偶然相関）
 [pkvals,pklocs]=findpeaks(env,'MinPeakHeight',0.5,'MinPeakDistance',round(0.1*fs));
-fprintf('チャープ相関ピーク: %d個検出（0.5以上）\n', numel(pklocs));
-[~,im]=max(pkvals); pk=pklocs(im);              % 最大ピーク
-chirp_start = pk - Lr + 1;                       % 整合ピークはチャープ末尾 → 先頭を逆算
-data_start  = chirp_start + round(guard_after*fs);
-fprintf('最大ピーク: サンプル%d | チャープ先頭≈%d(%.4fs) | データ先頭≈%d(%.4fs)\n',...
-        pk, chirp_start, chirp_start/fs, data_start, data_start/fs);
+[~,im]=max(pkvals); pk=pklocs(im);              % 最大ピーク＝本物のチャープ（末尾）
+chirp_start = pk - Lr + 1;                       % 整合ピーク=チャープ末尾 → 先頭を逆算
+% ★データ先頭 = チャープ相関ピーク（チャープ末尾）から guard_after 後
+data_start  = pk + round(guard_after*fs);
+fprintf('チャープ相関: %d個ピーク検出(0.5以上。本物は最大の1本)\n', numel(pklocs));
+fprintf('チャープ: 末尾(ピーク)=%d(%.4fs) 先頭≈%d(%.4fs)\n', pk,pk/fs,chirp_start,chirp_start/fs);
+fprintf('データ先頭 = ピーク + %gms = %d(%.4fs)\n', guard_after*1e3, data_start, data_start/fs);
 
 %% ③ データが本当にそこにあるか：DDC→数百シンボルで素の星座図
 Ncheck=1000;                                     % 確認シンボル数
 SPS=round(fs_tx/BW);
-% データ先頭から必要サンプルを切り出し → 200kへ
-need = round((Ncheck+50)*SPS * fs/fs_tx);        % 録音fsでの必要長
-seg = ch(max(1,data_start):min(Np, data_start+need));
+% データ先頭の前後に余裕を持って切り出し → 200kへ（250msが厳密でなくても拾えるように）
+pre  = round(5e-3*fs);                            % data_startの5ms前から
+need = round((Ncheck+50)*SPS * fs/fs_tx);
+seg0 = max(1,data_start-pre);
+seg = ch(seg0:min(Np, data_start+need));
 seg2 = resample(seg, 200000, round(fs));         % 500k→200k
-t2=(0:numel(seg2)-1).'/fs_tx;
+t2=(0:numel(seg2)-1).'/fs_tx;                     % DDCはセグメント基準
 rrc=rrc_time_domain(BW,Ncycle,Alpha,fs_tx);
 bad=~isfinite(rrc); if any(bad), rrc(bad)=Alpha/sqrt(2)*((1+2/pi)*sin(pi/(4*Alpha))+(1-2/pi)*cos(pi/(4*Alpha))); end
 rrc=rrc(:)/sqrt(sum(abs(rrc).^2)); gd=Ncycle*SPS;
 bb = conv(seg2.*exp(-1i*2*pi*Fc*t2), rrc);       % DDC+RRC
-% training相関で最初のシンボル位置を微調整
+% training相関でシンボル開始位置を広く探索（±5ms相当）
 best=-inf; off=gd+1;
-for o=1:2*SPS+gd
+smax = gd + round(10e-3*fs_tx);                   % 探索上限（10ms分）
+for o=1:min(smax,numel(bb)-numel(s_train)*SPS)
     idx=o+(0:numel(s_train)-1)*SPS; if idx(end)>numel(bb), break; end
     r=bb(idx); a=(s_train'*r)/(s_train'*s_train); if abs(a)<eps, continue; end
     v=sum(abs(s_train).^2)/max(sum(abs(s_train-r/a).^2),eps); if v>best, best=v; off=o; end
