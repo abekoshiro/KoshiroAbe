@@ -54,36 +54,50 @@ rxbb=zeros(N+length(rrc)-1,M);
 for i=1:M, rxbb(:,i)=conv(rx2(:,i).*exp(-1i*2*pi*Fc*t),rrc); end
 Nb2=size(rxbb,1);
 
-%% ==== ② チャネル推定（既知symbolで, 相関法）====
-Lest=min(slot, Nsym_tx);                        % 1スロットで推定
+%% ==== ② チャネル推定（既知symbolで相関法, 全ch共通窓）====
+% ★PTRが集束する条件: 全chを「共通の時間基準」で推定（ch毎に再センタリングしない）
+Lest=min(slot, Nsym_tx);                         % 先頭1スロット分で推定
 up=zeros(Lest*SPS,1); up(1:SPS:end)=symbol(1:Lest); txbb=conv(up,rrc);
-Lh=round(Lh_ms*1e-3*fs_tx);                      % 片側長[サンプル]
-Hc=zeros(2*Lh+1,M);
-Lp=2^nextpow2(Nb2+length(txbb));
+Lp=2^nextpow2(Nb2+length(txbb)); Lcc=Nb2+length(txbb)-1;
+CC=zeros(Lcc,M);
 for i=1:M
-    cc=ifft(fft(rxbb(:,i),Lp).*conj(fft(txbb,Lp)));   % rxbb ⋆ txbb ≈ h_i
-    cc=cc(1:Nb2+length(txbb)-1);
-    [~,pk]=max(abs(cc));
-    w0=max(1,pk-Lh); w1=min(length(cc),pk+Lh);
-    h=zeros(2*Lh+1,1); h((w0:w1)-pk+Lh+1)=cc(w0:w1);
-    Hc(:,i)=h/ (norm(h)+eps);
+    cc=ifft(fft(rxbb(:,i),Lp).*conj(fft(txbb,Lp)));   % rxbb ⋆ txbb ≈ g_eff_i
+    CC(:,i)=cc(1:Lcc);
 end
+% 全chの相関和から共通参照遅延を決定（ch間の相対遅延を保持）
+[~,pk0]=max(sum(abs(CC),2));
+Lpre =round(1.5e-3*fs_tx);                        % 主到来の少し手前
+Lpost=round(Lh_ms*1e-3*fs_tx);                    % 残響テール側
+w0=max(1,pk0-Lpre); w1=min(Lcc,pk0+Lpost);
+Hc=CC(w0:w1,:);                                   % 全ch共通窓 → 相対遅延を保持
+pk_in_win=pk0-w0+1;                               % 窓内の主到来位置
+Hc=Hc/(sqrt(sum(abs(Hc(:)).^2))+eps);             % 全体スケールのみ（ch間利得は保持=MRC的）
+Lw=size(Hc,1);
 
 %% ==== ③ タイムリバーサル（PTR合成）====
-Lz=Nb2+size(Hc,1)-1; Lp2=2^nextpow2(Lz); Z=zeros(Lp2,1);
+Lz=Nb2+Lw-1; Lp2=2^nextpow2(Lz); Z=zeros(Lp2,1);
 for i=1:M
-    g=conj(flipud(Hc(:,i)));                      % 時間反転
+    g=conj(flipud(Hc(:,i)));                      % 時間反転共役（共通基準）
     Z=Z+fft(rxbb(:,i),Lp2).*fft(g,Lp2);
 end
 Z=ifft(Z); Z=Z(1:Lz);
-% 集束診断（q関数）: Σ h⊛conj(flip h)
-Q=zeros(Lp2,1); for i=1:M, Q=Q+fft(Hc(:,i),Lp2).*fft(conj(flipud(Hc(:,i))),Lp2); end
-Q=ifft(Q);
+% 集束診断（q関数）: q=Σ h_i ⊛ conj(flip h_i), 零遅延=index Lw
+Lq=2*Lw-1; Q=zeros(Lp2,1);
+for i=1:M, Q=Q+fft(Hc(:,i),Lp2).*fft(conj(flipud(Hc(:,i))),Lp2); end
+Q=ifft(Q); Q=Q(1:Lq); tauq=((1:Lq).'-Lw)/fs_tx*1e3;   % ms, 0=零遅延
+psr=10*log10(max(abs(Q))^2/ (mean(abs(Q([1:Lw-round(0.5e-3*fs_tx) Lw+round(0.5e-3*fs_tx):end])).^2)+eps));
+fprintf('PTR集束: 主到来@ch相関 pk0=%d | q関数PSR≈%.1f dB（大きいほど集束良）\n',pk0,psr);
 
-%% ==== ④ 同期（チャープで確定したdata_start周辺に限定）→ サンプリング ====
-% Zにおける訓練先頭 ≈ data_start_200k + gd(RRC群遅延) + Lh(PTR整合中心)
-c0=data_start_200k+gd; best=-inf; off=c0+Lh;
-for o=max(1,c0-2*SPS) : c0+2*Lh+2*SPS
+%% ==== ④ 同期（先頭スロットの訓練で整合, data_start近傍に限定）→ サンプリング ====
+% PTR出力Zを既知trainingと整合相関 → 訓練先頭位置lag（先頭スロット内に探索を限定）
+uptr=zeros(train_len*SPS,1); uptr(1:SPS:end)=s_train; txtr=conv(uptr,rrc);
+Lc4=length(Z)+length(txtr)-1; Lp4=2^nextpow2(Lc4);
+xc=ifft(fft(Z,Lp4).*conj(fft(txtr,Lp4))); xc=xc(1:Lc4);
+w0s=max(1,data_start_200k); w1s=min(Lc4,data_start_200k+round(0.15*fs_tx)); % 先頭スロット内
+[~,rel]=max(abs(xc(w0s:w1s))); lag=w0s-1+rel;
+best=-inf; off=lag;                                 % ±1シンボルで微調整
+for d=-SPS:SPS
+    o=lag+d; if o<1, continue; end
     idx=o+(0:train_len-1)*SPS; if idx(end)>length(Z), break; end
     r=Z(idx); a=(s_train'*r)/(s_train'*s_train); if abs(a)<eps, continue; end
     v=sum(abs(s_train).^2)/max(sum(abs(s_train-r/a).^2),eps); if v>best, best=v; off=o; end
@@ -113,14 +127,14 @@ fprintf('  OSNR=%.2f dB | BER=%.4f（%d/%d bit）\n', osnr, ber, round(ber*numel
 
 %% ==== 図 ====
 figure('Name','PTR+NLMS-DFE 復調','Position',[60 60 1150 720]);
-subplot(2,3,1); tt=((1:length(Q))-length(Q)/2); plot(tt/fs_tx*1e3, abs(fftshift(Q))); grid on;
-xlim([-5 5]); xlabel('遅延[ms]'); ylabel('|q|'); title('PTR集束 q関数（鋭いほど良）');
+subplot(2,3,1); plot(tauq, abs(Q)/max(abs(Q))); grid on;
+xlim([-5 5]); xlabel('遅延[ms]'); ylabel('|q|(正規化)'); title(sprintf('PTR集束 q関数 PSR=%.1fdB（鋭いほど良）',psr));
 subplot(2,3,2); plot(10*log10(movmean(abs(sym_tx-y).^2,51)+eps)); grid on;
 xlabel('シンボル'); ylabel('MSE[dB]'); title('MSE学習曲線'); hold on;
 yl=ylim; st=find(is_tr); plot([st st].',repmat(yl.',1,numel(st)),'g:');
 subplot(2,3,3);
-taud=((0:size(Hc,1)-1)-Lh)/fs_tx*1e3; plot(taud, 20*log10(mean(abs(Hc),2)+eps)); grid on;
-xlabel('遅延[ms]'); ylabel('|h| [dB]'); title('推定CIR（25ch平均）＝実測マルチパス'); ylim([-40 0]);
+taud=((0:Lw-1)-pk_in_win)/fs_tx*1e3; mh=mean(abs(Hc),2); plot(taud, 20*log10(mh/max(mh)+eps)); grid on;
+xlabel('遅延[ms]（0=主到来）'); ylabel('|h| [dB]'); title('推定CIR（25ch平均）＝実測マルチパス'); ylim([-40 0]);
 subplot(2,3,4);
 plot(real(yc),imag(yc),'.','MarkerSize',3); hold on; grid on; axis equal;
 plot([1 -1 1 -1]/sqrt(2),[1 1 -1 -1]/sqrt(2),'r+','MarkerSize',12,'LineWidth',2);
