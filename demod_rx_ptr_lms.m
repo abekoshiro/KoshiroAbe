@@ -30,6 +30,19 @@ num_slot=size(s_data,2); data_len=size(s_data,1); train_len=numel(s_train); slot
 fprintf('受信 %dsamp×%dch fs=%.0f | Fc=%d BW=%d SPS=%d | %dスロット(train%d+data%d)\n',...
         size(rxpb,1),M,fs_rec,Fc,BW,SPS,num_slot,train_len,data_len);
 
+%% ==== チャープ同期：データ先頭を確定（相関ピーク=チャープ末尾, +250ms）====
+guard_after=0.25;
+probe=double(G.probe(:));
+replica=resample(probe,round(fs_rec),200000); Lr=length(replica);
+pw0=sum(abs(rxpb).^2,1); [~,ics]=max(pw0); chs=rxpb(:,ics);
+Lcc=size(rxpb,1)+Lr-1; Lpp=2^nextpow2(Lcc);
+xcc=ifft(fft(chs,Lpp).*fft(flipud(replica),Lpp)); xcc=real(xcc(1:Lcc));
+envc=abs(hilbert(xcc)); [~,pkc]=max(envc);           % 最強ピーク=本物のチャープ(末尾)
+data_start_rec = pkc + round(guard_after*fs_rec);
+data_start_200k= round(data_start_rec*fs_tx/fs_rec); % 200kベースバンドでのデータ先頭
+fprintf('チャープ末尾=%d(%.4fs) → データ先頭=%d(%.4fs) @200k=%d\n',...
+        pkc,pkc/fs_rec,data_start_rec,data_start_rec/fs_rec,data_start_200k);
+
 % 500k→200k リサンプル
 [pp,qq]=rat(fs_tx/fs_rec); rx2=resample(rxpb,pp,qq); N=size(rx2,1); t=(0:N-1).'/fs_tx;
 % RRC
@@ -67,15 +80,13 @@ Z=ifft(Z); Z=Z(1:Lz);
 Q=zeros(Lp2,1); for i=1:M, Q=Q+fft(Hc(:,i),Lp2).*fft(conj(flipud(Hc(:,i))),Lp2); end
 Q=ifft(Q);
 
-%% ==== ④ 同期 → サンプリング → 粗い周波数補正 ====
-upF=zeros(min(slot,Nsym_tx)*SPS,1); upF(1:SPS:end)=symbol(1:min(slot,Nsym_tx)); txbbF=conv(upF,rrc);
-Lc=length(Z)+length(txbbF)-1; Lp3=2^nextpow2(Lc);
-xc=ifft(fft(Z,Lp3).*conj(fft(txbbF,Lp3))); [~,lag]=max(abs(xc(1:Lc)));
-base=lag+gd; best=-inf; off=base;
-for d=-SPS:SPS
-    idx=base+d+(0:train_len-1)*SPS; if idx(1)<1||idx(end)>length(Z), continue; end
+%% ==== ④ 同期（チャープで確定したdata_start周辺に限定）→ サンプリング ====
+% Zにおける訓練先頭 ≈ data_start_200k + gd(RRC群遅延) + Lh(PTR整合中心)
+c0=data_start_200k+gd; best=-inf; off=c0+Lh;
+for o=max(1,c0-2*SPS) : c0+2*Lh+2*SPS
+    idx=o+(0:train_len-1)*SPS; if idx(end)>length(Z), break; end
     r=Z(idx); a=(s_train'*r)/(s_train'*s_train); if abs(a)<eps, continue; end
-    v=sum(abs(s_train).^2)/max(sum(abs(s_train-r/a).^2),eps); if v>best, best=v; off=base+d; end
+    v=sum(abs(s_train).^2)/max(sum(abs(s_train-r/a).^2),eps); if v>best, best=v; off=o; end
 end
 idxs=off+(0:Nsym_tx-1)*SPS; vmask=idxs>=1 & idxs<=length(Z);
 Nsym=nnz(vmask); idxs=idxs(vmask); ps=Z(idxs); sym_tx=symbol(1:Nsym);
@@ -85,7 +96,7 @@ for k=0:num_slot-1, s0=k*slot; ii=s0+(1:train_len); ii=ii(ii<=Nsym); is_tr(ii)=t
 % 粗い周波数補正（全trainingの位相傾き）
 ph=unwrap(angle(ps(is_tr)./sym_tx(is_tr))); nn=find(is_tr);
 pfit=polyfit(nn,ph,1); ps=ps.*exp(-1i*(pfit(1)*(1:Nsym).'+pfit(2)));
-fprintf('同期 lag=%d off=%d | 周波数ずれ ~%.3f rad/symbol\n',lag,off,pfit(1));
+fprintf('同期 off=%d (training整合%.1fdB) | 周波数ずれ ~%.4f rad/symbol\n',off,10*log10(best),pfit(1));
 
 %% ==== ⑤ NLMS-DFE＋PLL（周期再学習）====
 [y,mse]=nlms_dfe(ps,sym_tx,is_tr,Nf,Nb,mu_lms,beta,mu_pll);
