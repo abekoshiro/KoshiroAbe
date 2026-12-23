@@ -94,10 +94,11 @@ uptr=zeros(train_len*SPS,1); uptr(1:SPS:end)=s_train; txtr=conv(uptr,rrc);
 Lc4=length(Z)+length(txtr)-1; Lp4=2^nextpow2(Lc4);
 xc=ifft(fft(Z,Lp4).*conj(fft(txtr,Lp4))); xc=xc(1:Lc4);
 w0s=max(1,data_start_200k); w1s=min(Lc4,data_start_200k+round(0.15*fs_tx)); % 先頭スロット内
-[~,rel]=max(abs(xc(w0s:w1s))); lag=w0s-1+rel;
-best=-inf; off=lag;                                 % ±1シンボルで微調整
-for d=-SPS:SPS
-    o=lag+d; if o<1, continue; end
+[~,rel]=max(abs(xc(w0s:w1s))); lag=w0s-1+rel;       % 訓練波形の先頭位置
+% 第1シンボルのピークは lag+gd（RRC群遅延）。その近傍で正確なシンボル位相を探索
+best=-inf; off=lag+gd;
+for o=lag : lag+2*gd+SPS
+    if o<1, continue; end
     idx=o+(0:train_len-1)*SPS; if idx(end)>length(Z), break; end
     r=Z(idx); a=(s_train'*r)/(s_train'*s_train); if abs(a)<eps, continue; end
     v=sum(abs(s_train).^2)/max(sum(abs(s_train-r/a).^2),eps); if v>best, best=v; off=o; end
