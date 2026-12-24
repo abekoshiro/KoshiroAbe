@@ -15,7 +15,9 @@
 % ============================================================
 rx_file='cut_data.mat'; gt_file='sig_simple_seed00.mat';
 Alpha=0.25; Ncycle=30; fs_tx=200e3;
-Nf=20; Nb=25; mu_lms=0.3; mu_pll=0.01;   % NLMS-DFE パラメータ
+Nf=20; Nb=25; mu_pll=0.01;               % NLMS-DFE パラメータ
+mu_tr=0.30;                              % 訓練区間の学習ステップ（大=速く収束）
+mu_dd=0.03;                              % データ区間の追従ステップ（小=excess MSEを下げ星座を締める）
 beta=-0.2;                               % 比例型: -1=NLMS, -0.2=IPNLMS（LMS系）
 Lh_ms=8;                                 % チャネル推定の片側長 [ms]
 
@@ -114,7 +116,7 @@ pfit=polyfit(nn,ph,1); ps=ps.*exp(-1i*(pfit(1)*(1:Nsym).'+pfit(2)));
 fprintf('同期 off=%d (training整合%.1fdB) | 周波数ずれ ~%.4f rad/symbol\n',off,10*log10(best),pfit(1));
 
 %% ==== ⑤ NLMS-DFE＋PLL（周期再学習）====
-[y,mse]=nlms_dfe(ps,sym_tx,is_tr,Nf,Nb,mu_lms,beta,mu_pll);
+[y,mse]=nlms_dfe(ps,sym_tx,is_tr,Nf,Nb,mu_tr,mu_dd,beta,mu_pll);
 
 %% ==== ⑥ 評価（データ区間のみ, 全スロット）====
 is_data=~is_tr;
@@ -153,17 +155,19 @@ for k=0:num_slot-1
     b1=qpsk_gray_demod(y(ii)/a); b2=qpsk_gray_demod(sym_tx(ii)); berslot(k+1)=mean(b1(:)~=b2(:));
 end
 bar(0:num_slot-1,berslot); grid on; xlabel('スロット'); ylabel('BER'); title('スロット別BER');
-sgtitle(sprintf('PTR＋NLMS-DFE（β=%.1f, Nf=%d, Nb=%d, μ=%.2f）全BER=%.4f',beta,Nf,Nb,mu_lms,ber),'FontWeight','bold');
+sgtitle(sprintf('PTR＋NLMS-DFE（β=%.1f, Nf=%d, Nb=%d, μtr=%.2f/μdd=%.2f）全BER=%.4f',beta,Nf,Nb,mu_tr,mu_dd,ber),'FontWeight','bold');
 
 %% ================= ローカル関数 =================
-function [out,mse]=nlms_dfe(x,symbols,is_tr,Nf,Nb,mu,beta,mu_pll)
-% 単一チャネル 比例型NLMS-DFE＋PLL（is_trがtrueのシンボルで学習, 他は判定帰還）
+function [out,mse]=nlms_dfe(x,symbols,is_tr,Nf,Nb,mu_tr,mu_dd,beta,mu_pll)
+% 単一チャネル 比例型NLMS-DFE＋PLL
+%  訓練(is_tr=true): 既知symbolで学習, μ=mu_tr（大） → 速く収束
+%  データ(is_tr=false): 判定帰還, μ=mu_dd（小） → excess MSEを抑え星座を締める
     N=length(x); w=zeros(Nf+Nb,1); w(1)=1; ff=zeros(Nf,1); fb=zeros(Nb,1); theta=0;
     out=zeros(N,1); mse=zeros(N,1); dlt=1e-3;
     for n=1:N
         ff=[x(n); ff(1:end-1)]; ffv=ff*exp(-1i*theta); u=[ffv; -fb]; y=w'*u; out(n)=y;
         d=sign(real(y))+1i*sign(imag(y));
-        if is_tr(n), sref=symbols(n); fbn=symbols(n); else, sref=d; fbn=d; end
+        if is_tr(n), sref=symbols(n); fbn=symbols(n); mu=mu_tr; else, sref=d; fbn=d; mu=mu_dd; end
         e=sref-y; mse(n)=abs(e)^2;
         g=(1-beta)/(2*(Nf+Nb))+(1+beta)*abs(w)/(2*sum(abs(w))+dlt);   % 比例ゲイン
         w=w+mu*(g.*(conj(e)*u))/(dlt+real(u'*(g.*u)));                % 比例NLMS更新
